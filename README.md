@@ -100,3 +100,8 @@ All tests run offline on synthetic data and verify feature/VMD causality, target
 - **Strategies**: `Buy_Hold` (`BH`) · `S0` (Always-Trade) · `S1` (Probability Gate) · `S2` (Total-Uncertainty Volatility Sizing) · `S3` (Decoupled Gate & Sizing)
 - **Uncertainty**: `u_e` (Epistemic / Model Uncertainty) · `u_a` (Aleatoric / Market Noise) · `u_tot` (`u_a + u_e`) · `q_e`, `q_a`, `q_tot` (Causal Rolling Percentiles)
 
+## Author & Research Attribution
+
+This project was developed by **Dilip Sahu**, a student in the **Department of Computer Science & Engineering, National Institute of Technology (NIT) Mizoram**, during a **Research Internship** at the **Department of Mathematics, Indian Institute of Technology (IIT) Madras**, under the supervision of **Prof. S. Sundar** (Chair Professor, Department of Mathematics). The research focuses on financial time-series forecasting with deep learning under **Uncertainty Quantification (UQ)**, epistemic–aleatoric uncertainty decomposition, and risk-aware quantitative trading.
+
+
