@@ -21,6 +21,8 @@ Uncertainty-aware trading signals for financial time series, comparing **MC-Drop
       results/                  Generated tables (T1-T5) and figures (F1-F4)
       FINDINGS.md               Answers to RQ1-RQ6, empirical findings, limitations
       SUMMARY.md                Non-technical summary (₹100 examples & RQs)
+      CONTRIBUTING.md           Branching and Pull Request workflow rules
+      SECURITY.md               Security policy and data-handling scope
       requirements.txt
       pytest.ini
 
