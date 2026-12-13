@@ -1,0 +1,451 @@
+=====================================================================
+PROJECT PLAN
+=====================================================================
+
+PROJECT NAME
+------------
+Uncertainty-Aware Trading Signals for Financial Time Series:
+A Comparison of MC-Dropout LSTM, Deep Ensemble and VMD-LSTM-GPR
+on Nifty 50 and Bitcoin
+
+Short name: UQ-Trade
+
+Based on: Blasco, Sanchez, Garcia (2024), "A survey on uncertainty
+quantification in deep learning for financial time series prediction",
+Neurocomputing 576, 127339.
+
+
+---------------------------------------------------------------------
+1. PROBLEM STATEMENT
+---------------------------------------------------------------------
+Most deep learning papers on financial forecasting predict a single
+price and judge it by price error (RMSE/MAE). The survey argues this is
+not what traders need: they need the likely direction and a measure of
+risk. Very few of the papers it reviewed use uncertainty to make trading
+decisions, and none of them computed epistemic uncertainty as the
+variance of the means and aleatoric uncertainty as the mean of the
+variances (Valdenegro-Toro's definition), or studied trading when one
+type of uncertainty is high and the other is low.
+
+Note on scope: the survey covers 69 papers from 2001 to 2022. This is
+an open gap identified in that literature. We have not checked later
+work, so we do not claim it is still unexplored today.
+
+This project builds several uncertainty-aware forecasting models on the
+SAME data and compares them on accuracy, uncertainty quality and
+trading usefulness.
+
+
+---------------------------------------------------------------------
+2. WHAT WE ARE GOING TO OBSERVE (RESEARCH QUESTIONS)
+---------------------------------------------------------------------
+RQ1. Does adding uncertainty beat a plain LSTM baseline on directional
+     accuracy and trading performance?
+
+RQ2. Which model gives better-calibrated uncertainty?
+     (Do 95% intervals really contain about 95% of true values, before
+     and after recalibration?)
+     Models: A1 MC-Dropout, A2 Deep Ensemble, B VMD-LSTM-GPR.
+
+RQ3. Does skipping or down-sizing high-uncertainty days improve results?
+     (Accuracy and Sharpe ratio vs. uncertainty threshold)
+
+RQ4. Epistemic vs aleatoric: are signals more reliable when epistemic
+     uncertainty is low, when aleatoric uncertainty is low, or when both
+     are low? Tested on A1 and A2 only, because the standard GPR in
+     Architecture B has a constant noise term (see Section 6).
+
+RQ5. Does the behavior differ between a stock index (Nifty 50) and a
+     high-volatility asset (Bitcoin)?
+
+RQ6. (Optional) How does uncertainty grow with forecast horizon
+     (1, 3, 5 days ahead)?
+
+
+---------------------------------------------------------------------
+3. DATA
+---------------------------------------------------------------------
+Source      : yfinance (free, daily OHLCV)
+Assets      : ^NSEI (Nifty 50)       2010-01-01 to latest
+              BTC-USD (Bitcoin)      2015-01-01 to latest
+Optional    : EURUSD=X (Forex)  -> the survey says Forex is under-explored
+Frequency   : Daily
+
+Features (same for ALL models, for a fair comparison):
+  - log return (1d, 5d, 10d)
+  - RSI(14), MACD (12,26,9), Bollinger band width
+  - rolling volatility (5d, 20d)
+  - volume change
+  - (optional later) sentiment / Google Trends
+
+Targets:
+  - Regression target : y = 100 * next-day log return
+    (percent returns, so the mean and variance stay near 1 and the
+    likelihood loss trains stably)
+  - Direction label   : 1 if y > 0 else 0
+    (derived from the regression output; no separate model needed)
+
+Preprocessing:
+  - Fit scalers ONLY on the training window, then apply to validation
+    and test.
+  - Window length: 30 days of features -> predict day t+1.
+
+
+---------------------------------------------------------------------
+4. EVALUATION PROTOCOL (SAME FOR EVERY MODEL)
+---------------------------------------------------------------------
+Split: WALK-FORWARD (expanding or rolling window), never random.
+  Example: train 5 years -> validate 6 months -> test 6 months,
+           then slide forward and repeat. Report mean and std across folds.
+
+Metrics:
+  A) Point accuracy
+       RMSE, MAE on next-day return
+       Directional accuracy (% correct up/down)
+  B) Uncertainty quality
+       PICP  = share of true values inside the interval (target ~ 0.95)
+       MPIW  = mean prediction interval width (narrower is better
+               when PICP is satisfied)
+       Calibration curve (expected vs observed coverage)
+       Negative log-likelihood (NLL)
+       Report RAW and RECALIBRATED versions (see Section 5).
+  C) Trading usefulness (backtest)
+       Cumulative return, annualized Sharpe ratio, max drawdown,
+       win rate, number of trades, turnover, average holding period.
+       Transaction cost 0.1% per unit traded; also report sensitivity
+       at 0.05% and 0.2%.
+
+Annualization:
+  Sharpe ratio uses sqrt(252) for ^NSEI and sqrt(365) for BTC-USD
+  (Bitcoin trades every day of the year).
+
+Execution assumption (state this in the write-up):
+  Features use data up to the close of day t. The position is decided
+  at the close of day t and earns the close(t) -> close(t+1) return,
+  which matches the prediction target. This approximates a close-auction
+  fill. Robustness check: delay execution by one day and report how
+  much performance drops.
+
+Strategy types:
+  PRIMARY   : Long/Flat (the Nifty index cannot be shorted in spot).
+  SECONDARY : Long/Short as an ablation (Bitcoin via perpetuals, Nifty
+              via futures; costs assumed equal).
+
+Baselines:
+  - Buy and hold
+  - Plain LSTM (no uncertainty), trade on sign of prediction
+  - Always-trade version of every uncertainty model (no gating)
+
+Significance testing:
+  - Diebold-Mariano test on squared error and on NLL against the
+    baseline model.
+  - Block bootstrap (block length ~20 days) on Sharpe-ratio differences.
+  - Report 95% intervals, not only point estimates.
+
+
+---------------------------------------------------------------------
+5. ARCHITECTURE A: MEAN-VARIANCE LSTM
+   A1 = MC-DROPOUT,  A2 = DEEP ENSEMBLE
+   (based on Chauhan et al. [76], Gal & Ghahramani, Valdenegro-Toro [128],
+    Lakshminarayanan et al. [126])
+---------------------------------------------------------------------
+IDEA
+  One LSTM outputs two numbers: a predicted mean (mu) and a predicted
+  variance (sigma^2). The variance captures the noise in the data. The
+  spread of the mean across many stochastic runs captures what the
+  model does not know. Two ways to get those runs:
+    A1: keep dropout on at test time and run many passes (MC-Dropout).
+    A2: train several networks from different initializations and
+        combine them (Deep Ensemble).
+
+SHARED NETWORK (used by A1 and A2)
+  Input  : (batch, 30, n_features)
+  LSTM   : 2 layers, 64 hidden units, dropout 0.2 between layers
+  Dropout: 0.2 on the final hidden state
+  Head   : Linear -> [mu, raw_var]
+           var = softplus(raw_var) + 1e-6      (always positive, stable)
+           (alternative: predict log_var and clamp it to [-10, 4])
+
+LOSS (Gaussian negative log-likelihood)
+  L = 0.5 * ( log(var) + (y - mu)^2 / var )
+
+TRAINING
+  Optimizer : Adam, lr 1e-3, weight decay 1e-5
+  Batch     : 64
+  Epochs    : up to 100 with early stopping on validation NLL
+  Gradient clipping: 1.0
+
+A1: MC-DROPOUT (single network)
+  Dropout stays ON at inference (keep any batch-norm in eval mode).
+  T = 100 forward passes per sample, each gives (mu_t, var_t).
+    Predictive mean        = average of mu_t
+    Aleatoric  (Ua)        = average of var_t      (mean of variances)
+    Epistemic  (Ue)        = variance of mu_t      (variance of means)
+    Total uncertainty (U)  = Ua + Ue
+    95% interval           = mean +/- 1.96 * sqrt(U)
+
+A2: DEEP ENSEMBLE (M = 5 independently initialized networks)
+  Each member gives (mu_m, var_m). Dropout can be OFF at inference.
+    Predictive mean        = average of mu_m
+    Aleatoric  (Ua)        = average of var_m
+    Epistemic  (Ue)        = variance of mu_m
+    Total uncertainty (U)  = Ua + Ue
+    95% interval           = mean +/- 1.96 * sqrt(U)
+  Why include it: MC-Dropout is known to under-estimate epistemic
+  spread, so the ensemble is the stronger reference.
+  Seeds: the 5 members also serve as the 5 seeds. The seed-to-seed
+  spread for A1 comes from evaluating each member alone with MC-Dropout.
+  The ensemble itself is ONE aggregate model per fold, so its
+  variability is reported across folds and by bootstrap, not across
+  seeds.
+
+RECALIBRATION (applies to A1, A2 and B)
+  On the VALIDATION fold, compute standardized residuals
+      z = (y - mean) / sqrt(U)
+  and fit one scalar c = (95th percentile of |z|) / 1.96, so that the
+  interval  mean +/- 1.96 * c * sqrt(U)  reaches 95% coverage on the
+  validation fold. Apply the same c, unchanged, to the test fold.
+  Report raw and recalibrated PICP and MPIW.
+
+PYTORCH SKETCH
+  class MeanVarLSTM(nn.Module):
+      def __init__(self, n_feat, hidden=64, layers=2, p=0.2):
+          super().__init__()
+          self.lstm = nn.LSTM(n_feat, hidden, layers,
+                              batch_first=True, dropout=p)
+          self.drop = nn.Dropout(p)
+          self.head = nn.Linear(hidden, 2)
+      def forward(self, x):
+          out, _ = self.lstm(x)
+          h = self.drop(out[:, -1])
+          mu, raw = self.head(h).chunk(2, dim=-1)
+          var = F.softplus(raw) + 1e-6
+          return mu, var
+
+PROS : simple, separates epistemic and aleatoric uncertainty; the
+       ensemble gives a stronger epistemic estimate.
+CONS : MC-Dropout uncertainty can be poorly calibrated, so check PICP
+       and recalibrate; the ensemble costs 5x the training time.
+
+
+---------------------------------------------------------------------
+6. ARCHITECTURE B: VMD -> LSTM -> GAUSSIAN PROCESS REGRESSION
+   (based on Wang et al. [56], [55]; denoising idea from Kim [63],
+    Abrishami [101])
+---------------------------------------------------------------------
+IDEA
+  Step 1 splits the noisy series into smoother components (this removes
+  much of the aleatoric noise). Step 2 predicts the next return with an
+  LSTM. Step 3 puts a Gaussian Process on top of the LSTM output to get
+  a predictive interval.
+
+PIPELINE
+  1) VMD (Variational Mode Decomposition)
+       Decompose the close-price (or return) series into K modes
+       (start with K = 5; tune on validation).
+       Library: vmdpy
+       !! LEAKAGE WARNING !!
+       VMD uses the whole signal, so decomposing the full dataset leaks
+       future information. Do it CAUSALLY: for each prediction day t,
+       run VMD only on data up to t (rolling window, e.g. last 256
+       days) and use only values available at t. This is slower but
+       correct. Note that VMD is least reliable at the end of a window
+       (end effects); report this as a limitation.
+
+  2) LSTM point predictor
+       Input  : stacked modes + the same technical features as A
+       LSTM   : 2 layers, 64 units, dropout 0.2 (training only, NOT
+                used for sampling here)
+       Output : point prediction of next-day percent return
+       Loss   : MSE, Adam lr 1e-3, early stopping
+
+  3) Gaussian Process Regression on the LSTM output
+       Fit the GPR on validation-set pairs (LSTM prediction -> true
+       target).
+       Kernel : RBF + WhiteKernel
+       Library: scikit-learn GaussianProcessRegressor (GPyTorch or a
+                sparse GP if the data is large)
+       Output : predictive mean and standard deviation
+       95% interval = mean +/- 1.96 * std
+
+UNCERTAINTY INTERPRETATION
+  The WhiteKernel learns ONE constant noise variance for the whole
+  fold, so B's aleatoric term does not change from day to day and
+  cannot be used for daily aleatoric gating. B's posterior function
+  variance does change by day and acts as an epistemic-like signal.
+  Therefore:
+    - B is evaluated on RQ1, RQ2, RQ3 (total-uncertainty gating) and RQ5.
+    - B is NOT used in the epistemic-vs-aleatoric analysis (RQ4).
+  Optional B2 (if time allows): replace the standard GPR with a
+  heteroscedastic GP (for example the GPyTorch most-likely
+  heteroscedastic GP) to obtain time-varying noise, then include it
+  in RQ4.
+
+PROS : denoising helps on noisy data; the GP gives a smooth predictive
+       interval.
+CONS : more moving parts; VMD must be causal; GPR scales poorly (use a
+       sparse GP or subsample if the data is large).
+
+
+---------------------------------------------------------------------
+7. UNCERTAINTY-AWARE TRADING STRATEGIES
+---------------------------------------------------------------------
+Signals from each model (every day):
+  p_up = probability that the next return is positive
+         (Gaussian: p_up = 1 - Phi(-mu / sqrt(U)))
+  U    = total predictive variance (Ua + Ue for A1/A2; GPR variance
+         for B)
+
+Design note on thresholds
+  p_up already shrinks toward 0.5 when U is large, so total uncertainty
+  is already built into any p_up rule. Adding separate raw-sigma
+  thresholds on top would count total uncertainty twice. Raw thresholds
+  tuned on one validation window would also break when the volatility
+  regime changes (very likely for Bitcoin). So:
+    - Rules that use p_up get no extra sigma thresholds.
+    - Every other gate uses a scale-free, causal threshold: for each
+      uncertainty U in {Ue, Ua, U_total}, define
+          q_t = percentile rank of U_t within the trailing 252
+                observations (365 for Bitcoin),
+      computed only from data available at day t. All gating
+      thresholds are percentile levels (tau) chosen on the validation
+      fold, never raw values.
+
+Strategies (each run as Long/Flat primary and Long/Short secondary):
+  S0  Always-trade: direction = sign(mu), size 1.            (baseline)
+  S1  Probability gate: trade Long if p_up > alpha, Short (or flat) if
+      p_up < 1 - alpha, otherwise flat. No extra sigma thresholds.
+  S2  Total-uncertainty sizing: direction = sign(mu),
+      size w ~ 1 / sqrt(U_total), divided by its trailing median and
+      capped to [0, 2].
+  S3  Decoupled rule (A1, A2 only): direction = sign(mu), trade only if
+      q_e < tau_e, size w ~ 1 / sqrt(Ua), same normalization and cap.
+
+  alpha and tau values are chosen by grid search on VALIDATION data
+  only (never on the test set).
+
+Fair comparison
+  Normalize S2 and S3 so the average gross exposure is similar to S0
+  (or report return per unit of exposure). Otherwise gains may come
+  only from taking less risk.
+
+RQ4 design (direction fixed at sign(mu), so p_up does not confound):
+  Split days into a 2x2 grid using validation-chosen percentile cutoffs:
+        (Low Ue,  Low Ua)    (Low Ue,  High Ua)
+        (High Ue, Low Ua)    (High Ue, High Ua)
+  For each quadrant report: number of days, win rate, mean return,
+  Sharpe ratio and max drawdown.
+  Also report the correlation rho(Ue, Ua). If it is very high
+  (for example 0.9), decoupling has little room to help, and the
+  write-up should say so.
+  Finally compare S2 (total-uncertainty sizing) against S3 (epistemic
+  gate + aleatoric sizing).
+
+
+---------------------------------------------------------------------
+8. EXPERIMENT MATRIX
+---------------------------------------------------------------------
+Models  : Plain LSTM | A1 MC-Dropout | A2 Deep Ensemble |
+          B VMD-LSTM-GPR | (optional) B2 heteroscedastic GP
+Assets  : Nifty 50 | Bitcoin | (optional) EUR/USD
+Modes   : always-trade | uncertainty-aware (S1, S2, S3)
+Folds   : walk-forward, 5+ folds
+Seeds   : 5 networks per fold (see the A2 note in Section 5)
+
+Tables to produce:
+  T1. Accuracy: RMSE, MAE, directional accuracy per model/asset
+  T2. Uncertainty: PICP, MPIW, NLL per model/asset, raw and
+      recalibrated
+  T3. Trading: return, Sharpe, drawdown, turnover, average holding
+      period, cost sensitivity, with bootstrap intervals
+  T4. Significance: Diebold-Mariano p-values, Sharpe-difference
+      bootstrap intervals
+  T5. Epistemic vs aleatoric (RQ4): 2x2 quadrant table, rho(Ue, Ua),
+      S2 vs S3
+Figures:
+  F1. Predictions with 95% bands (A1, A2, B) on a test period
+  F2. Calibration curves, raw vs recalibrated
+  F3. Accuracy and Sharpe vs uncertainty percentile threshold
+  F4. Equity curves vs buy-and-hold (Long/Flat)
+
+
+---------------------------------------------------------------------
+9. IMPLEMENTATION STEPS (ORDER OF WORK)
+---------------------------------------------------------------------
+Step 1  Environment and data loader (yfinance, caching to CSV)
+Step 2  Feature engineering, percent-return target, sliding windows
+Step 3  Walk-forward splitter (no leakage; scalers fit on train only)
+Step 4  Plain LSTM baseline + metrics + backtester
+        (per-asset annualization, costs, turnover, Long/Flat first)
+Step 5  Mean-variance LSTM (stable variance head) + A1 MC-Dropout
+Step 6  A2 Deep Ensemble (5 members)
+Step 7  Recalibration and PICP / MPIW / NLL reporting
+Step 8  Architecture B (causal VMD -> LSTM -> GPR)
+Step 9  Strategies S0-S3 with rolling percentile thresholds
+Step 10 Epistemic vs aleatoric experiment (RQ4): quadrant table,
+        rho(Ue, Ua), S2 vs S3
+Step 11 Significance tests, cost sensitivity, delayed-execution check
+Step 12 Run the full matrix, generate tables and figures
+Step 13 Write-up: findings, limitations, future work
+
+Suggested folder layout:
+  uq_trade/
+    data/            raw and cached CSVs
+    src/
+      data.py        download, features, windows
+      splits.py      walk-forward splitter
+      models/
+        lstm_plain.py
+        mean_var_lstm.py        (Architectures A1 and A2)
+        vmd_lstm_gpr.py         (Architecture B)
+      uncertainty.py PICP, MPIW, NLL, decomposition, recalibration
+      backtest.py    strategies, Sharpe, drawdown, turnover
+      stats.py       Diebold-Mariano test, block bootstrap
+    notebooks/       exploration and plots
+    results/         tables, figures
+    README.md
+
+Libraries:
+  python 3.10+, numpy, pandas, yfinance, scikit-learn, torch, vmdpy,
+  gpytorch (optional), scipy / statsmodels (tests), matplotlib,
+  ta (technical indicators)
+
+
+---------------------------------------------------------------------
+10. EXPECTED CONTRIBUTIONS (WHAT MAKES THIS PROJECT USEFUL)
+---------------------------------------------------------------------
+  - Side-by-side comparison of MC-Dropout, Deep Ensemble and
+    VMD-LSTM-GPR on identical data and splits
+  - Uncertainty used for trading decisions, not just reported, with
+    exposure-matched comparisons
+  - Empirical test of epistemic vs aleatoric gating with quadrant
+    diagnostics (a gap named in the survey for 2001-2022 literature)
+  - Calibration analysis (PICP/MPIW), raw and recalibrated
+  - Statistical significance checks for accuracy and trading claims
+  - Cross-market comparison (stock index vs crypto)
+
+
+---------------------------------------------------------------------
+11. RISKS AND HONEST LIMITS
+---------------------------------------------------------------------
+  - Markets are very noisy; small or no edge over buy-and-hold is a
+    valid and publishable finding. Report it honestly.
+  - Backtests can overfit: tune thresholds on validation folds only,
+    include transaction costs, report across folds with bootstrap
+    intervals.
+  - VMD look-ahead leakage is the biggest technical trap in B, and
+    causal VMD is slow and has end effects.
+  - Percentile thresholds still need validation-chosen tau; never tune
+    on test data.
+  - This is a research project, not financial advice.
+
+
+---------------------------------------------------------------------
+12. OPTIONAL EXTENSIONS
+---------------------------------------------------------------------
+  - Heteroscedastic GP variant of B (B2) so it can join RQ4
+  - Multi-step forecasting (1/3/5 days) with intervals (Dixon [86])
+  - VAE with Monte Carlo decoding (survey says untested)
+  - Sentiment features (Ray [50], Xing [83])
+  - Noise classifier that weights the loss (Shen [77])
+=====================================================================

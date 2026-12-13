@@ -1,0 +1,11 @@
+numpy
+pandas
+yfinance
+pytest
+torch
+scikit-learn
+scipy
+vmdpy
+matplotlib
+# optional:
+# gpytorch
