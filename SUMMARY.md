@@ -20,9 +20,9 @@ To ensure a fair and realistic test, the study followed strict real-world rules:
 - **No peeking into the future**: Every prediction for tomorrow used only prices and patterns already known up to today's market close.
 - **Data cleaning**: Early Nifty 50 records (2010–2012) had missing trading volume, so volume was excluded entirely to avoid feeding corrupted zeros into the models.
 - **Trading fees included**: Every simulated buy or sell paid a realistic **0.1% transaction fee**.
-- **Two trading styles tested**:
-  - **Buy-or-Wait (Long-Only)**: The system either invests in the market or holds cash.
-  - **Buy-or-Short (Long + Short)**: The system also bets against the market when it expects a drop.
+- **Two trading styles tested (with flexible Buy, Sell-to-Cash, and Partial Sizing)**:
+  - **Buy-or-Wait (Long-Only)**: The system can **Buy** (invest full ₹100, or invest in parts under bet sizing), **Sell back to cash** (exit at any time), or **Wait** in cash—with no limit on how often it trades.
+  - **Buy-or-Short (Long + Short)**: Adds **Short-Selling**, allowing the system to actively bet against the market when it expects a drop. *(Testing showed that shorting consistently hurt returns on both Nifty 50 and Bitcoin because both markets rise over the long run.)*
 
 Four AI setups were compared against simply **Buying and Holding**, representing two distinct ways of thinking about risk:
 1. **Plain AI (`Plain_LSTM`)**: A standard sequence model that only predicts tomorrow's return, with no uncertainty score. It acts as the baseline.
@@ -117,7 +117,9 @@ A major goal of the study was to separate two different kinds of risk, similar t
 
 ---
 
-## 6. Key Takeaway
+## 6. Key Takeaway & Design Note
 
 For a non-technical reader, the overarching lesson of the study is straightforward:
-> **Do not short rising markets like Nifty 50 or Bitcoin using daily AI signals. Instead, rely on a committee of AI models, stay in a Buy-or-Wait mode, and automatically reduce position sizes whenever market volatility spikes.**
+> **Do not short rising markets like Nifty 50 or Bitcoin using daily AI signals. Instead, rely on a committee of AI models, stay in a Buy-or-Wait mode (buying in full or in parts, or exiting to cash freely), and automatically reduce position sizes whenever market volatility spikes.**
+
+*(Note on future extensions: In the current setup, the AI predicts return and risk, and a clean mathematical rule converts that into the ₹100 allocation. An alternative "Part 2" design—training a Reinforcement Learning agent to learn Buy/Sell/Wait rules directly from profit—cannot improve directional accuracy and risks memorizing past noise, so a simple volatility-scaled sizing rule remains more reliable.)*

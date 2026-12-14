@@ -193,3 +193,6 @@ All three future-work extensions were implemented and evaluated via CLI flags in
   - Causal VMD has boundary distortion at timestamp `t`.
   - `T3`/`T4`/`T5` evaluate `A1_MC` on its primary seed (`seed=0`), whereas `T1`/`T2` average across all 5 seeds.
   - `delay=0` assumes execution at the closing price used to compute features.
+- **Trading Action Space & Decoupled Policy Design**:
+  - In `Long/Flat`, the system supports **Buy (`+1`)**, **Sell-to-Cash / Exit (`0`)**, and—under `S2`/`S3`—**continuous partial sizing** (from `0` up to `2x`, adjusted freely on any day with `10 bps` turnover cost). With `--long-short`, it adds **Short-Selling (`-1`)**.
+  - Forecasting (`A2_Ens` predicting `(μ, u_e, u_a)`) is intentionally decoupled from the position-sizing rule (`S2`). Training a separate Reinforcement Learning (RL) policy directly on portfolio profit is a natural future extension, though on noisy daily returns (~49%–54% directional accuracy), high-capacity RL policies risk severe overfitting compared to parameter-free `S2` or a simple no-trade rebalancing buffer.
